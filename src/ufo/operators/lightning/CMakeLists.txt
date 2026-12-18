@@ -6,15 +6,15 @@
 set ( lightning_files
     ObsLightning.h
     ObsLightning.cc
-    ObsLightningTLAD.h
-    ObsLightningTLAD.cc
+    #    ObsLightningTLAD.h
+    #    ObsLightningTLAD.cc
     ObsLightning.interface.F90
     ObsLightning.interface.h
-    ObsLightningTLAD.interface.F90
-    ObsLightningTLAD.interface.h
+    #    ObsLightningTLAD.interface.F90
+    #    ObsLightningTLAD.interface.h
     ufo_lightning_mod.F90
     ufo_lightning_extend_geovals_mod.F90
-    ufo_lightning_tlad_mod.F90
+    #    ufo_lightning_tlad_mod.F90
 )
 
 PREPEND( _p_lightning_files     "operators/lightning"     ${lightning_files} )

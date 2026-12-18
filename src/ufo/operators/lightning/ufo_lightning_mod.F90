@@ -7,10 +7,10 @@
 
 module ufo_lightning_mod
 
- use kinds, only: kind_real
- use ufo_vars_mod, only: var_delp, var_qg
- use obs_variables_mod, only: obs_variables
- use oops_variables_mod, only: oops_variables
+ use kinds
+ use ufo_vars_mod
+ use obs_variables_mod
+ use oops_variables_mod
  use ufo_constants_mod, only: one, zero, half, grav     ! Gravitational field strength
  use ufo_basis_mod,     only: ufo_basis
  implicit none
@@ -21,6 +21,7 @@ module ufo_lightning_mod
    private
    type(obs_variables), public  :: obsvars
    type(oops_variables), public :: geovars
+   !logical, public     ::  l_fed_nonlinear
    integer, public     ::  n_horiz
    !real(kind_real),allocatable,public  :: obsLon2d(:), obsLat2d(:)
 
@@ -35,8 +36,8 @@ contains
 
 subroutine ufo_lightning_simobs(self, geovals, obss, nvars, nlocs, hofx)
 use ufo_geovals_mod, only: ufo_geovals, ufo_geoval, ufo_geovals_get_var
-use, intrinsic :: iso_c_binding, only: c_double, c_ptr
-use obsspace_mod, only: obsspace_get_db
+use iso_c_binding
+use obsspace_mod
 
 implicit none
 class(ufo_lightning), intent(in)    :: self
@@ -48,8 +49,9 @@ type(c_ptr), value, intent(in)    :: obss
 ! Local variables
 !type(ufo_geoval), pointer :: geoval
 !real(kind_real), dimension(:), allocatable :: obss_metadata
-  type(ufo_geoval), pointer :: delp    ! Model background values of air pressure
+  type(ufo_geoval), pointer :: ps    ! Model background values of air pressure
   type(ufo_geoval), pointer :: qg      ! Model background values of graupel mixing ratio
+  type(ufo_geoval), pointer :: sfc_ps  ! Model background values of surface pressure
   logical :: ascend                         ! Flag on direction of model levels
   integer :: iobs,ivar                      ! Counter
   integer :: ilev1                          ! starting level for loop
@@ -61,24 +63,31 @@ type(c_ptr), value, intent(in)    :: obss
   character(max_string) :: err_msg         ! Error message for output
   character(max_string) :: message         ! General message for output
   character(len=*), parameter :: myname_ = "ufo_lightning_simobs"
-  integer  ::   n_horiz
+  !logical  ::  l_fed_nonlinear 
+  integer  ::   n_horiz 
 
   ! check if nlocs is consistent in geovals & hofx
   if (geovals%geovals(1)%nprofiles /= size(hofx,2)*self%n_horiz) then
-      write(err_msg,*) myname_, " error: nlocs ",geovals%geovals(1)%nprofiles, &
-              " inconsistent with HofX size * n_horiz",size(hofx,2)*self%n_horiz
+      write(err_msg,*) myname_, ' error: nlocs ',geovals%geovals(1)%nprofiles, &
+              ' inconsistent with HofX size * n_horiz',size(hofx,2)*self%n_horiz
       call abor1_ftn(err_msg)
-  end if
+  endif
 
   ! check if some variable is in geovals and get it (var_tv is defined in ufo_vars_mod)
-  call ufo_geovals_get_var(geovals, var_delp, delp)
+  ! get var_prs instead of var_delp for MPAS, calculate true delp in loop below
   call ufo_geovals_get_var(geovals, var_qg, qg)
+  print*, 'qg geovals'
+  call ufo_geovals_get_var(geovals, var_prs, ps)
+  print*, 'air pressure geovals'
+  call ufo_geovals_get_var(geovals, var_ps, sfc_ps)
+  print*, 'surface pressure geovals'
 
-
+print*,'got geovals'
 ! get some metadata from obsspace
 !allocate(obss_metadata(nlocs))
 !call obsspace_get_db(obss, "MetaData", "some_metadata", obss_metadata)
 
+  !l_fed_nonlinear = self%l_fed_nonlinear
   n_horiz = self%n_horiz
 
 !
@@ -87,7 +96,7 @@ type(c_ptr), value, intent(in)    :: obss
 ! Note assumes model levels stay same for all obs
 !
   ascend = .false.
-  if(delp%vals(1,1) > zero )ascend = .true.
+  if(ps%vals(1,1) > zero )ascend = .true.
   if (ascend)then       ! Model level starts above surface
     ilev1 = 1
     ilev2 = qg%nval
@@ -100,28 +109,41 @@ type(c_ptr), value, intent(in)    :: obss
     inc = -1
     ibot = qg%nval
     isfc = qg%nval
-  end if
-
+  endif
+print*,'checked pressure levels'
+write(*,*) 'nlocs=',nlocs
+write(*,*) 'n_horiz=',n_horiz
   !
   var_loop: do ivar = 1, nvars
   obs_loop: do iobs = 1, nlocs
   !
-
-    call Lightning_ForwardModel(delp%nval,                                     &  ! Number of pressure levels
+    write(*,*) "DEBUG: Entering loop step iobs = ", iobs
+    flush(6)
+    call Lightning_ForwardModel(ps%nval,                                     &  ! Number of pressure levels
                               qg%nval,                                         &  ! Number of mass levels
                               ilev1,                                           &  ! Starting pressure layer
                               ilev2,                                           &  ! Ending pressure layer
                               inc,                                             &  ! Layer increment
                               ibot,                                            &  ! Lowest layer inc surface
                               isfc,                                            &  ! obs-1)*Level next to surface
-                              delp % vals(:,(iobs-1)*n_horiz+1:iobs*n_horiz),  &  ! Surface pressure (Pa)
+                              ps % vals(:,(iobs-1)*n_horiz+1:iobs*n_horiz),    &  ! air pressure (Pa)
                               qg %vals(:,(iobs-1)*n_horiz+1:iobs*n_horiz),     &  ! Mean layer graupel mass  (kg/kg)
+                              sfc_ps %vals((iobs-1)*n_horiz+1,iobs*n_horiz),   &  ! Surface pressure (Pa)
                               hofx(ivar,iobs),                                 &  ! Simulated FED(flash min^-1 pixel^-1)
                               n_horiz)!
-  end do obs_loop
-  end do var_loop
-  !write(err_msg,*) "TRACE: ufo_lightning_simobs: completed"
+                              !l_fed_nonlinear,n_horiz)!
+    print*,'called Lightning_ForwardModel'
+    write(*,*) "DEBUG: Completed loop step iobs = ", iobs
+    flush(6)
 
+  end do obs_loop
+  print*,'end do obs_loop'
+  end do var_loop
+  print*,'end do var_loop'
+  
+  write(err_msg,*) "TRACE: ufo_lightning_simobs: completed"
+  print*,'TRACE: ufo_lightning_simobs: completed'
+print*, 'done with ufo_lightning_mod'
 end subroutine ufo_lightning_simobs
 
 
@@ -133,9 +155,11 @@ SUBROUTINE Lightning_ForwardModel(nlevdP, &
                                 inc,      &
                                 ibot,     &
                                 isfc,     &
-                                delp,     &
+                                ps,     &
                                 qg,       &
+                                sfc_ps,   &
                                 Model_Lightning, &
+                                !l_fed_nonlinear, &
                                 n_horiz )
 !-------------------------------------------------------------------------------
 !> Compute Total column graupel mass amount from geovals graupel mixing ratio
@@ -155,14 +179,17 @@ INTEGER, INTENT(IN)            :: inc                           ! loop increment
 INTEGER, INTENT(IN)            :: ibot                          ! lowest layer including surface
 INTEGER, INTENT(IN)            :: isfc                          ! lowest level next to surface
 INTEGER, INTENT(IN)            :: n_horiz
-REAL(kind_real), INTENT(IN)    :: delp(1:nlevdP,n_horiz)        ! Model background pressure (Pa) at levels
+REAL(kind_real), INTENT(IN)    :: ps(1:nlevdP,n_horiz)        ! Model background pressure (Pa) at levels
 REAL(kind_real), INTENT(IN)    :: qg(1:nlevq,n_horiz)           ! Model background graupel mixing ratio (kg/kg)
+REAL(kind_real), INTENT(IN)    :: sfc_ps(n_horiz)               ! Model background surface pressure (Pa)
+REAL(kind_real)                :: delp(1:nlevdP,n_horiz)        ! empty delp array
 REAL(kind_real), INTENT(INOUT) :: Model_Lightning               ! Model forecast of the observations (flash min^-1 pixel^-1)
 REAL(kind_real)                :: gridarea
 REAL(kind_real), parameter     :: glmcoeff = 2.088e-8
 !REAL(kind_real)                :: ag
 DOUBLE PRECISION               :: ag, answer
 REAL(kind_real)                :: coeff3rdorder(4)
+!LOGICAL, INTENT(IN)            :: l_fed_nonlinear
 !
 ! Local parameters
 !
@@ -176,9 +203,11 @@ character(max_string) :: message           ! General message for output
 REAL(kind_real)       :: PDiff             ! Pressure diff across layer
 REAL(kind_real)       :: GK                ! 1/gravity
 INTEGER               :: ilev              ! level counter
-INTEGER               :: i_horiz
+INTEGER               :: ilev_next
+INTEGER               :: i_horiz             
 
-gridarea = 15000*15000/n_horiz  !the representaive area for each partner point
+gridarea = 15000*15000/n_horiz  !the representaive area for each partner point 
+gridarea = gridarea * 1.0E-9  !The coefficients are fitted based on the relscaled data to avoid excessively small values
 !-------------------------------------------------------------------------------
 ! The operator is calibrated using GSL's RFFS 1-3 hour forecasts, provided hourly from 00 to 23 Z,
 ! specifically for the period June 11 to June 15, 2023.
@@ -198,7 +227,20 @@ Model_Lightning = zero
 ag = zero
 !
 ! If there is no graupel in any column, just return rapidly.
-if (all(qg == zero)) return
+!!! Turned off on 7/24 to test for Nans in analysis output ABurke
+!if (all(qg .eq. zero)) return
+print *, "DEBUG Max QG:", maxval(qg), " Min QG:", minval(qg)
+!------------------------------------------------------------------------------
+!2. Calculate delp for MPAS (ADDED BY ANGELA BURKE ON 5/26/26)
+!------------------------------------------------------------------------------
+DO i_horiz = 1, n_horiz
+   delp(1,i_horiz) = sfc_ps(i_horiz) - 0.5*(ps(1,i_horiz)+ps(2,i_horiz))
+   DO ilev = 2, nlevdP-1
+     delp(ilev,i_horiz)=0.5*(ps(ilev-1,i_horiz)-ps(ilev+1,i_horiz))
+   ENDDO
+   delp(nlevdP,i_horiz) = 0
+ENDDO
+print *, "DEBUG Max delp:", maxval(delp), " Min delp:", minval(delp)
 !-------------------------------------------------------------------------------
 ! Calculate model equivalent of total column graupel mass.
 !-------------------------------------------------------------------------------
@@ -212,15 +254,17 @@ DO ilev = ilev1, ilev2, inc
    !Horizontal integration of the graupel mass profile over a 15x15 km² area,
    !effectively reducing the extended geovals back to the observation space (i.e, from n_horiz*nlocs to nlocs).
    DO i_horiz = 1, n_horiz !Horizontal integration over n_horiz grids
-     PDiff = -1.0* delp(ilev,i_horiz)
+     PDiff =  delp(ilev,i_horiz) 
      ag = ag - GK * qg(ilev,i_horiz) * PDiff * gridarea ! Accumulate layer graupel mass
-   END DO
-END DO
-ag = ag * 1.0E-9  !The coefficients are fitted based on the relscaled data to avoid excessively small values
+   ENDDO
+print*,'ilev= ' , ilev, 'ag= ', ag
+ENDDO
+print*,'calculated graupel mass'
+!ag = ag * 1.0E-9  !The coefficients are fitted based on the relscaled data to avoid excessively small values
 answer = coeff3rdorder(1)*ag**3  + coeff3rdorder(2)*ag**2+ &
                   coeff3rdorder(3)*ag     + coeff3rdorder(4)
 Model_Lightning = SNGL(answer)
-!print*,'Model_Lightning=',Model_Lightning
+print*,'Model_Lightning=',Model_Lightning
 END SUBROUTINE Lightning_forwardmodel
 
 ! ------------------------------------------------------------------------------
